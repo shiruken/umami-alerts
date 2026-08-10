@@ -27,6 +27,8 @@ tls = true
 
 # Automatically discover all websites tracked on an Umami instance and generate a single email digest.
 [instances.my-umami]
+# Optional human-readable name for the instance displayed in reports (defaults to section key)
+name = "Production Analytics"
 base_url = "https://analytics.example.com"
 username = "your-username"
 password = "your-password"

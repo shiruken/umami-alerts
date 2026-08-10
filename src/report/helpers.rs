@@ -110,6 +110,86 @@ pub fn format_float(
     Ok(())
 }
 
+/// Prevent email clients from auto-hyperlinking URLs/domains by inserting a zero-width space after dots
+pub fn no_link(
+    h: &Helper,
+    _: &Handlebars,
+    _: &Context,
+    _: &mut RenderContext,
+    out: &mut dyn Output,
+) -> HelperResult {
+    let param = h.param(0).ok_or_else(|| {
+        RenderError::from(RenderErrorReason::ParamNotFoundForName(
+            "noLink",
+            "first parameter".to_string(),
+        ))
+    })?;
+
+    let text = param.value().as_str().unwrap_or("");
+    let safe_text = text.replace('.', ".\u{200B}");
+    out.write(&safe_text)?;
+    Ok(())
+}
+
+/// Format a list of top page metrics for a website.
+/// Only prepends the subdomain/host to page paths if multiple distinct subdomains/hosts are detected in the list.
+pub fn format_pages_list(pages: &mut [crate::api::models::Metric], domain_or_name: &str) {
+    if pages.is_empty() {
+        return;
+    }
+
+    let default_host = extract_hostname(domain_or_name);
+
+    let parsed: Vec<(String, String)> = pages
+        .iter()
+        .map(|p| parse_page_host_and_path(&p.x, default_host))
+        .collect();
+
+    let distinct_hosts: std::collections::HashSet<&str> =
+        parsed.iter().map(|(h, _)| h.as_str()).collect();
+
+    if distinct_hosts.len() > 1 {
+        for (i, (host, path)) in parsed.into_iter().enumerate() {
+            pages[i].x = format!("{host}{path}");
+        }
+    } else {
+        for (i, (_, path)) in parsed.into_iter().enumerate() {
+            pages[i].x = path;
+        }
+    }
+}
+
+fn parse_page_host_and_path(page_str: &str, default_host: &str) -> (String, String) {
+    let trimmed = page_str.trim();
+    if trimmed.starts_with('/') {
+        (default_host.to_string(), trimmed.to_string())
+    } else if let Ok(parsed) = url::Url::parse(trimmed) {
+        let host = parsed.host_str().unwrap_or(default_host).to_string();
+        let path = parsed.path().to_string();
+        (host, if path.is_empty() { "/".to_string() } else { path })
+    } else if let Some((host_part, path_part)) = trimmed.split_once('/') {
+        if host_part.contains('.') {
+            (host_part.to_string(), format!("/{path_part}"))
+        } else {
+            (default_host.to_string(), format!("/{trimmed}"))
+        }
+    } else if trimmed.contains('.') {
+        (trimmed.to_string(), "/".to_string())
+    } else {
+        (default_host.to_string(), format!("/{trimmed}"))
+    }
+}
+
+fn extract_hostname(input: &str) -> &str {
+    let cleaned = input.trim();
+    let no_scheme = cleaned
+        .strip_prefix("https://")
+        .or_else(|| cleaned.strip_prefix("http://"))
+        .unwrap_or(cleaned);
+    let host_part = no_scheme.split('/').next().unwrap_or(no_scheme);
+    host_part.split(':').next().unwrap_or(host_part)
+}
+
 /// Extract root domain from hostname or URL (e.g. app.example.com -> example.com)
 pub fn extract_root_domain(input: &str) -> String {
     let cleaned = input.trim();
@@ -117,17 +197,11 @@ pub fn extract_root_domain(input: &str) -> String {
         return "Other".to_string();
     }
 
-    let host = if let Ok(parsed) = url::Url::parse(cleaned) {
-        parsed.host_str().unwrap_or(cleaned).to_string()
-    } else if let Ok(parsed) = url::Url::parse(&format!("http://{cleaned}")) {
-        parsed.host_str().unwrap_or(cleaned).to_string()
-    } else {
-        cleaned.to_string()
-    };
+    let host = extract_hostname(cleaned);
 
     let parts: Vec<&str> = host.split('.').collect();
     if parts.len() <= 2 {
-        return host;
+        return host.to_string();
     }
 
     let last_two = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
@@ -192,5 +266,41 @@ mod tests {
         assert_eq!(extract_root_domain("https://dash.example.com/login"), "example.com");
         assert_eq!(extract_root_domain("sub.example.co.uk"), "example.co.uk");
         assert_eq!(extract_root_domain("example.com"), "example.com");
+    }
+
+    #[test]
+    fn test_format_pages_list() {
+        use crate::api::models::Metric;
+
+        // Single subdomain: keep relative paths clean
+        let mut single_subdomain_pages = vec![
+            Metric { x: "/".to_string(), y: 10.0 },
+            Metric { x: "/dashboard".to_string(), y: 5.0 },
+        ];
+        format_pages_list(&mut single_subdomain_pages, "app.example.com");
+        assert_eq!(single_subdomain_pages[0].x, "/");
+        assert_eq!(single_subdomain_pages[1].x, "/dashboard");
+
+        // Multiple subdomains: prepend subdomains for distinction
+        let mut multi_subdomain_pages = vec![
+            Metric { x: "/dashboard".to_string(), y: 10.0 },
+            Metric { x: "blog.example.com/posts".to_string(), y: 5.0 },
+        ];
+        format_pages_list(&mut multi_subdomain_pages, "app.example.com");
+        assert_eq!(multi_subdomain_pages[0].x, "app.example.com/dashboard");
+        assert_eq!(multi_subdomain_pages[1].x, "blog.example.com/posts");
+    }
+
+    #[test]
+    fn test_no_link_helper() {
+        let mut handlebars = Handlebars::new();
+        handlebars.register_helper("noLink", Box::new(no_link));
+
+        let template = "{{noLink text}}";
+        let data = serde_json::json!({"text": "app.example.com"});
+        assert_eq!(
+            handlebars.render_template(template, &data).unwrap(),
+            "app.\u{200B}example.\u{200B}com"
+        );
     }
 }

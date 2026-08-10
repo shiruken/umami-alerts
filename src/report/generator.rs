@@ -1,4 +1,5 @@
 use chrono::{DateTime, Datelike, TimeZone, Utc};
+use futures::stream::{self, StreamExt};
 use handlebars::Handlebars;
 use lettre::{
     message::{header, Message, MultiPart},
@@ -79,6 +80,7 @@ impl ReportGenerator {
         &self,
         client: &UmamiClient,
         dry_run: &bool,
+        max_concurrent_jobs: usize,
         instance_name: &str,
         instance: &InstanceConfig,
         report_type: &ReportType,
@@ -127,25 +129,37 @@ impl ReportGenerator {
             instance_name
         );
 
-        let mut site_reports = Vec::new();
-        for site in &filtered {
-            match self
-                .fetch_report_data_for_site(
-                    client,
-                    &site.id,
-                    &site.name,
-                    token,
-                    &time_range,
-                    report_type,
-                )
-                .await
-            {
-                Ok(data) => site_reports.push((site, data)),
+        let concurrency = max_concurrent_jobs.max(1);
+        let site_reports: Vec<(&UmamiWebsite, ReportData)> = stream::iter(&filtered)
+            .map(|site| {
+                let time_range = &time_range;
+                async move {
+                    let res = self
+                        .fetch_report_data_for_site(
+                            client,
+                            &site.id,
+                            &site.name,
+                            site.domain.as_deref(),
+                            token,
+                            time_range,
+                            report_type,
+                        )
+                        .await;
+                    (site, res)
+                }
+            })
+            .buffer_unordered(concurrency)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .filter_map(|(site, res)| match res {
+                Ok(data) => Some((site, data)),
                 Err(e) => {
                     error!("Failed to fetch report for site {}: {}", site.name, e);
+                    None
                 }
-            }
-        }
+            })
+            .collect();
 
         if site_reports.is_empty() {
             return Err(AppError::task(format!(
@@ -226,7 +240,8 @@ impl ReportGenerator {
         let total_time_spent = helpers::format_time_spent(total_time, total_visits);
 
         let mut domain_groups = Vec::new();
-        for (root_domain, websites) in domain_map {
+        for (root_domain, mut websites) in domain_map {
+            websites.sort_by(|a, b| a.website_name.to_lowercase().cmp(&b.website_name.to_lowercase()));
             let mut g_pageviews = 0.0;
             let mut g_visitors = 0.0;
             let mut g_visits = 0.0;
@@ -311,8 +326,8 @@ impl ReportGenerator {
                 smtp_config,
                 &instance.recipients,
                 &format!(
-                    "{} Analytics Digest - {} - {}",
-                    report_type, instance_name, digest_data.date
+                    "Umami {} Analytics Digest - {}",
+                    report_type, digest_data.date
                 ),
                 &html,
             )
@@ -420,6 +435,7 @@ impl ReportGenerator {
         client: &UmamiClient,
         site_id: &str,
         site_name: &str,
+        site_domain: Option<&str>,
         token: &str,
         time_range: &TimeRange,
         report_type: &ReportType,
@@ -432,7 +448,7 @@ impl ReportGenerator {
         let start_at = time_range.start.timestamp_millis();
         let end_at = time_range.end.timestamp_millis();
 
-        let (stats, pages, countries, browsers, devices, referrers) = tokio::try_join!(
+        let (stats, mut pages, countries, browsers, devices, referrers) = tokio::try_join!(
             client.get_stats(token, site_id, start_at, end_at),
             client.get_metrics(token, site_id, "path", start_at, end_at, 10),
             client.get_metrics(token, site_id, "country", start_at, end_at, 10),
@@ -440,6 +456,9 @@ impl ReportGenerator {
             client.get_metrics(token, site_id, "device", start_at, end_at, 5),
             client.get_metrics(token, site_id, "referrer", start_at, end_at, 5),
         )?;
+
+        let host_for_path = site_domain.unwrap_or(site_name);
+        helpers::format_pages_list(&mut pages, host_for_path);
 
         let bounce_rate = MetricValue {
             value: if stats.visits > 0.0 {
@@ -483,6 +502,7 @@ impl ReportGenerator {
             client,
             &website.id,
             &website.name,
+            None,
             token,
             &time_range,
             report_type,

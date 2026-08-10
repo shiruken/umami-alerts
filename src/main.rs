@@ -81,6 +81,7 @@ async fn main() -> Result<()> {
     handlebars.register_helper("formatNumber", Box::new(report::helpers::format_number));
     handlebars.register_helper("percentage", Box::new(report::helpers::percentage));
     handlebars.register_helper("formatFloat", Box::new(report::helpers::format_float));
+    handlebars.register_helper("noLink", Box::new(report::helpers::no_link));
     handlebars.set_strict_mode(false);
     handlebars::handlebars_helper!(sub: |x:f64, y:f64| x - y);
     handlebars.register_helper("sub", Box::new(sub));
@@ -152,8 +153,9 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn process_instance(state: &AppState, instance_name: &str, instance: &InstanceConfig) -> Result<()> {
-    info!("Processing Umami instance: {}", instance_name);
+async fn process_instance(state: &AppState, instance_key: &str, instance: &InstanceConfig) -> Result<()> {
+    let display_name = instance.display_name(instance_key);
+    info!("Processing Umami instance: {}", display_name);
 
     let client = UmamiClient::new(instance.base_url.clone())?;
     let token = client
@@ -165,7 +167,8 @@ async fn process_instance(state: &AppState, instance_name: &str, instance: &Inst
         .generate_and_send_instance_digest(
             &client,
             &state.config.app.dry_run,
-            instance_name,
+            state.config.app.max_concurrent_jobs,
+            display_name,
             instance,
             &state.config.app.report_type,
             &state.config.smtp,

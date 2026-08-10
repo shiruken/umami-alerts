@@ -155,13 +155,13 @@
     {{#each domain_groups}}
     <div class="domain-group">
         <div class="domain-header">
-            <span class="domain-title">{{root_domain}}</span>
+            <span class="domain-title">{{noLink root_domain}}</span>
             <span class="domain-stats-summary">{{formatNumber group_stats.pageviews}} views &bull; {{formatNumber group_stats.visitors}} visitors</span>
         </div>
 
         {{#each websites}}
         <div class="site-card">
-            <div class="site-card-title">{{website_name}}</div>
+            <div class="site-card-title">{{noLink website_name}}</div>
 
             <table class="stats-table">
                 <tr>
@@ -205,7 +205,7 @@
                         <table class="data">
                             {{#each pages}}
                             <tr>
-                                <td class="td-name">{{x}}</td>
+                                <td class="td-name">{{noLink x}}</td>
                                 <td class="td-count">{{formatNumber y}}</td>
                                 <td class="td-bar">
                                     <div class="bar-track">
@@ -221,7 +221,7 @@
                         <table class="data">
                             {{#each referrers}}
                             <tr>
-                                <td class="td-name">{{#if (eq x "")}}Direct / Unknown{{else}}{{x}}{{/if}}</td>
+                                <td class="td-name">{{#if (eq x "")}}Direct / Unknown{{else}}{{noLink x}}{{/if}}</td>
                                 <td class="td-count">{{formatNumber y}}</td>
                                 <td class="td-bar">
                                     <div class="bar-track">

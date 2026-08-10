@@ -92,6 +92,8 @@ fn default_tls() -> bool {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct InstanceConfig {
+    #[serde(default)]
+    pub name: Option<String>,
     pub base_url: String,
     pub username: String,
     pub password: String,
@@ -261,5 +263,10 @@ impl InstanceConfig {
             .map_err(|e| AppError::Config(format!("Invalid timezone {}: {}", self.timezone, e)))?;
 
         Ok(())
+    }
+
+    /// Get display name for instance, falling back to section key if name is omitted
+    pub fn display_name<'a>(&'a self, key: &'a str) -> &'a str {
+        self.name.as_deref().unwrap_or(key)
     }
 }
