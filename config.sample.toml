@@ -25,6 +25,20 @@ skip_tls_verify = false
 # STARTTLS for SMTP.
 tls = true
 
+# Automatically discover all websites tracked on an Umami instance and generate a single email digest.
+[instances.my-umami]
+base_url = "https://analytics.example.com"
+username = "your-username"
+password = "your-password"
+recipients = ["reports@example.com"]
+timezone = "UTC"
+# Automatically group subdomains by root domain (e.g. app.domain.com under domain.com)
+group_by_domain = true
+# Optional website filters (match by name, domain, or ID)
+# include_websites = ["example.com", "my-app"]
+# exclude_websites = ["staging", "test"]
+
+# Alternatively, you can configure individual tracked websites manually:
 [websites.example]
 # Disable report generation for the website.
 # Remove this or set to false to enable processing this section.

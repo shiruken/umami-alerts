@@ -12,23 +12,36 @@ pub fn validate_config(config: &Config) -> Result<()> {
     // Validate SMTP configuration
     config.smtp.validate()?;
 
-    // Validate website configurations
-    if config.websites.is_empty() {
-        return Err(AppError::Config("No websites configured".to_string()));
+    if config.websites.is_empty() && config.instances.is_empty() {
+        return Err(AppError::Config(
+            "No websites or instances configured".to_string(),
+        ));
     }
 
-    let mut has_enabled_websites = false;
+    let mut has_enabled_targets = false;
+
     for (name, website) in &config.websites {
         if website.disabled {
             warn!("Website {} is disabled", name);
             continue;
         }
-        has_enabled_websites = true;
+        has_enabled_targets = true;
         website.validate()?;
     }
 
-    if !has_enabled_websites {
-        return Err(AppError::Config("No enabled websites found".to_string()));
+    for (name, instance) in &config.instances {
+        if instance.disabled {
+            warn!("Instance {} is disabled", name);
+            continue;
+        }
+        has_enabled_targets = true;
+        instance.validate()?;
+    }
+
+    if !has_enabled_targets {
+        return Err(AppError::Config(
+            "No enabled websites or instances found".to_string(),
+        ));
     }
 
     // Validate max concurrent jobs
@@ -75,6 +88,7 @@ mod tests {
                 );
                 map
             },
+            instances: HashMap::new(),
             app: AppConfig {
                 debug: false,
                 dry_run: false,

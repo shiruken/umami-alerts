@@ -10,7 +10,10 @@ use crate::error::{AppError, Result};
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Config {
     pub smtp: SmtpConfig,
+    #[serde(default)]
     pub websites: HashMap<String, WebsiteConfig>,
+    #[serde(default)]
+    pub instances: HashMap<String, InstanceConfig>,
     #[serde(default)]
     pub app: AppConfig,
 }
@@ -88,6 +91,28 @@ fn default_tls() -> bool {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct InstanceConfig {
+    pub base_url: String,
+    pub username: String,
+    pub password: String,
+    pub recipients: Vec<String>,
+    #[serde(default = "default_timezone")]
+    pub timezone: String,
+    #[serde(default = "default_true")]
+    pub group_by_domain: bool,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub include_websites: Vec<String>,
+    #[serde(default)]
+    pub exclude_websites: Vec<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct WebsiteConfig {
     pub id: String,
     pub name: String,
@@ -117,6 +142,11 @@ impl Config {
     /// Get all enabled websites
     pub fn enabled_websites(&self) -> impl Iterator<Item = (&String, &WebsiteConfig)> {
         self.websites.iter().filter(|(_, config)| !config.disabled)
+    }
+
+    /// Get all enabled instances
+    pub fn enabled_instances(&self) -> impl Iterator<Item = (&String, &InstanceConfig)> {
+        self.instances.iter().filter(|(_, config)| !config.disabled)
     }
 }
 
@@ -190,6 +220,42 @@ impl WebsiteConfig {
         }
 
         // Validate timezone
+        self.timezone
+            .parse::<chrono_tz::Tz>()
+            .map_err(|e| AppError::Config(format!("Invalid timezone {}: {}", self.timezone, e)))?;
+
+        Ok(())
+    }
+}
+
+impl InstanceConfig {
+    /// Validate instance configuration
+    pub fn validate(&self) -> Result<()> {
+        Url::parse(&self.base_url)
+            .map_err(|e| AppError::Config(format!("Invalid base URL {}: {}", self.base_url, e)))?;
+
+        if self.username.is_empty() {
+            return Err(AppError::Config("Username cannot be empty".to_string()));
+        }
+
+        if self.password.is_empty() {
+            return Err(AppError::Config("Password cannot be empty".to_string()));
+        }
+
+        if self.recipients.is_empty() {
+            return Err(AppError::Config(
+                "At least one recipient is required".to_string(),
+            ));
+        }
+
+        for recipient in &self.recipients {
+            if !recipient.contains('@') {
+                return Err(AppError::Config(format!(
+                    "Invalid email address: {recipient}"
+                )));
+            }
+        }
+
         self.timezone
             .parse::<chrono_tz::Tz>()
             .map_err(|e| AppError::Config(format!("Invalid timezone {}: {}", self.timezone, e)))?;

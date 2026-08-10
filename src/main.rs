@@ -12,7 +12,7 @@ mod report;
 
 use crate::{
     api::UmamiClient,
-    config::{validation::validate_config, Config, WebsiteConfig},
+    config::{models::InstanceConfig, validation::validate_config, Config, WebsiteConfig},
     error::{AppError, Result},
     report::generator::ReportGenerator,
 };
@@ -74,6 +74,10 @@ async fn main() -> Result<()> {
         "email",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/templates/email.html")),
     )?;
+    handlebars.register_template_string(
+        "digest_email",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/templates/digest_email.html")),
+    )?;
     handlebars.register_helper("formatNumber", Box::new(report::helpers::format_number));
     handlebars.register_helper("percentage", Box::new(report::helpers::percentage));
     handlebars.register_helper("formatFloat", Box::new(report::helpers::format_float));
@@ -89,21 +93,40 @@ async fn main() -> Result<()> {
         semaphore: Arc::new(Semaphore::new(max_concurrent_jobs)),
     };
 
-    // Process all enabled websites concurrently
-    let results = stream::iter(state.config.enabled_websites())
-        .map(|(name, website)| {
+    // Process enabled instances
+    let instance_results = stream::iter(state.config.enabled_instances())
+        .map(|(name, instance)| {
             let state = state.clone();
             async move {
                 let _permit = state.semaphore.acquire().await.unwrap();
-                match process_website(&state, name, website).await {
-                    Ok(_) => Ok(name.to_string()),
-                    Err(e) => Err((name.to_string(), e)),
+                match process_instance(&state, name, instance).await {
+                    Ok(_) => Ok(format!("instance:{name}")),
+                    Err(e) => Err((format!("instance:{name}"), e)),
                 }
             }
         })
         .buffer_unordered(max_concurrent_jobs)
         .collect::<Vec<_>>()
         .await;
+
+    // Process enabled individual websites
+    let website_results = stream::iter(state.config.enabled_websites())
+        .map(|(name, website)| {
+            let state = state.clone();
+            async move {
+                let _permit = state.semaphore.acquire().await.unwrap();
+                match process_website(&state, name, website).await {
+                    Ok(_) => Ok(format!("website:{name}")),
+                    Err(e) => Err((format!("website:{name}"), e)),
+                }
+            }
+        })
+        .buffer_unordered(max_concurrent_jobs)
+        .collect::<Vec<_>>()
+        .await;
+
+    let mut results = instance_results;
+    results.extend(website_results);
 
     // Report results
     let (successes, failures): (Vec<_>, Vec<_>) = results.into_iter().partition(|r| r.is_ok());
@@ -115,16 +138,40 @@ async fn main() -> Result<()> {
     );
 
     if !failures.is_empty() {
-        let failed_sites: Vec<_> = failures
+        let failed_targets: Vec<_> = failures
             .iter()
             .map(|r| r.as_ref().unwrap_err().0.clone())
             .collect();
-        error!("Failed websites: {}", failed_sites.join(", "));
+        error!("Failed targets: {}", failed_targets.join(", "));
         return Err(AppError::task(format!(
-            "Failed to process {} websites",
+            "Failed to process {} targets",
             failures.len()
         )));
     }
+
+    Ok(())
+}
+
+async fn process_instance(state: &AppState, instance_name: &str, instance: &InstanceConfig) -> Result<()> {
+    info!("Processing Umami instance: {}", instance_name);
+
+    let client = UmamiClient::new(instance.base_url.clone())?;
+    let token = client
+        .authenticate(&instance.username, &instance.password)
+        .await?;
+
+    state
+        .report_generator
+        .generate_and_send_instance_digest(
+            &client,
+            &state.config.app.dry_run,
+            instance_name,
+            instance,
+            &state.config.app.report_type,
+            &state.config.smtp,
+            &token,
+        )
+        .await?;
 
     Ok(())
 }

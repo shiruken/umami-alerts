@@ -11,11 +11,14 @@ use lettre::{
 use std::sync::Arc;
 use tracing::{debug, error, info};
 
-use super::{helpers, models::ReportData};
+use super::{
+    helpers,
+    models::{DigestReportData, DomainGroupData, ReportData},
+};
 use crate::{
     api::client::UmamiClient,
-    api::models::MetricValue,
-    config::models::{ReportType, SmtpConfig, WebsiteConfig},
+    api::models::{MetricValue, Stats, StatsComparison, UmamiWebsite},
+    config::models::{InstanceConfig, ReportType, SmtpConfig, WebsiteConfig},
     error::{AppError, Result},
 };
 
@@ -69,6 +72,254 @@ impl ReportGenerator {
         }
 
         info!("Successfully sent report for website: {}", website.name);
+        Ok(())
+    }
+
+    pub async fn generate_and_send_instance_digest(
+        &self,
+        client: &UmamiClient,
+        dry_run: &bool,
+        instance_name: &str,
+        instance: &InstanceConfig,
+        report_type: &ReportType,
+        smtp_config: &SmtpConfig,
+        token: &str,
+    ) -> Result<()> {
+        info!("Fetching website list for instance: {}", instance_name);
+        let websites = client.get_websites(token).await?;
+
+        let filtered: Vec<UmamiWebsite> = websites
+            .into_iter()
+            .filter(|w| {
+                if !instance.include_websites.is_empty() {
+                    let matches = instance.include_websites.iter().any(|inc| {
+                        w.name.contains(inc)
+                            || w.id == *inc
+                            || w.domain.as_ref().map_or(false, |d| d.contains(inc))
+                    });
+                    if !matches {
+                        return false;
+                    }
+                }
+                if !instance.exclude_websites.is_empty() {
+                    let matches = instance.exclude_websites.iter().any(|exc| {
+                        w.name.contains(exc)
+                            || w.id == *exc
+                            || w.domain.as_ref().map_or(false, |d| d.contains(exc))
+                    });
+                    if matches {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
+
+        if filtered.is_empty() {
+            info!("No websites matched for instance digest: {}", instance_name);
+            return Ok(());
+        }
+
+        let time_range = self.calculate_time_range(&instance.timezone, report_type)?;
+        info!(
+            "Generating digest for {} websites on instance: {}",
+            filtered.len(),
+            instance_name
+        );
+
+        let mut site_reports = Vec::new();
+        for site in &filtered {
+            match self
+                .fetch_report_data_for_site(
+                    client,
+                    &site.id,
+                    &site.name,
+                    token,
+                    &time_range,
+                    report_type,
+                )
+                .await
+            {
+                Ok(data) => site_reports.push((site, data)),
+                Err(e) => {
+                    error!("Failed to fetch report for site {}: {}", site.name, e);
+                }
+            }
+        }
+
+        if site_reports.is_empty() {
+            return Err(AppError::task(format!(
+                "Failed to fetch data for all websites in instance {}",
+                instance_name
+            )));
+        }
+
+        let mut total_pageviews = 0.0;
+        let mut total_visitors = 0.0;
+        let mut total_visits = 0.0;
+        let mut total_bounces = 0.0;
+        let mut total_time = 0.0;
+
+        let mut comp_pageviews = 0.0;
+        let mut comp_visitors = 0.0;
+        let mut comp_visits = 0.0;
+        let mut comp_bounces = 0.0;
+        let mut comp_totaltime = 0.0;
+
+        let mut domain_map: std::collections::BTreeMap<String, Vec<ReportData>> =
+            std::collections::BTreeMap::new();
+
+        for (site, report) in site_reports {
+            total_pageviews += report.stats.pageviews;
+            total_visitors += report.stats.visitors;
+            total_visits += report.stats.visits;
+            total_bounces += report.stats.bounces;
+            total_time += report.stats.totaltime;
+
+            comp_pageviews += report.stats.comparison.pageviews;
+            comp_visitors += report.stats.comparison.visitors;
+            comp_visits += report.stats.comparison.visits;
+            comp_bounces += report.stats.comparison.bounces;
+            comp_totaltime += report.stats.comparison.totaltime;
+
+            let root_domain = if instance.group_by_domain {
+                let domain_str = site
+                    .domain
+                    .as_deref()
+                    .unwrap_or(&report.website_name);
+                helpers::extract_root_domain(domain_str)
+            } else {
+                "All Websites".to_string()
+            };
+
+            domain_map.entry(root_domain).or_default().push(report);
+        }
+
+        let total_stats = Stats {
+            pageviews: total_pageviews,
+            visitors: total_visitors,
+            visits: total_visits,
+            bounces: total_bounces,
+            totaltime: total_time,
+            comparison: StatsComparison {
+                pageviews: comp_pageviews,
+                visitors: comp_visitors,
+                visits: comp_visits,
+                bounces: comp_bounces,
+                totaltime: comp_totaltime,
+            },
+        };
+
+        let total_bounce_rate = MetricValue {
+            value: if total_visits > 0.0 {
+                (total_bounces / total_visits * 100.0).min(100.0)
+            } else {
+                0.0
+            },
+            prev: if comp_visits > 0.0 {
+                (comp_bounces / comp_visits * 100.0).min(100.0)
+            } else {
+                0.0
+            },
+        };
+
+        let total_time_spent = helpers::format_time_spent(total_time, total_visits);
+
+        let mut domain_groups = Vec::new();
+        for (root_domain, websites) in domain_map {
+            let mut g_pageviews = 0.0;
+            let mut g_visitors = 0.0;
+            let mut g_visits = 0.0;
+            let mut g_bounces = 0.0;
+            let mut g_time = 0.0;
+            let mut cg_pageviews = 0.0;
+            let mut cg_visitors = 0.0;
+            let mut cg_visits = 0.0;
+            let mut cg_bounces = 0.0;
+            let mut cg_time = 0.0;
+
+            for w in &websites {
+                g_pageviews += w.stats.pageviews;
+                g_visitors += w.stats.visitors;
+                g_visits += w.stats.visits;
+                g_bounces += w.stats.bounces;
+                g_time += w.stats.totaltime;
+                cg_pageviews += w.stats.comparison.pageviews;
+                cg_visitors += w.stats.comparison.visitors;
+                cg_visits += w.stats.comparison.visits;
+                cg_bounces += w.stats.comparison.bounces;
+                cg_time += w.stats.comparison.totaltime;
+            }
+
+            let group_stats = Stats {
+                pageviews: g_pageviews,
+                visitors: g_visitors,
+                visits: g_visits,
+                bounces: g_bounces,
+                totaltime: g_time,
+                comparison: StatsComparison {
+                    pageviews: cg_pageviews,
+                    visitors: cg_visitors,
+                    visits: cg_visits,
+                    bounces: cg_bounces,
+                    totaltime: cg_time,
+                },
+            };
+
+            let group_bounce_rate = MetricValue {
+                value: if g_visits > 0.0 {
+                    (g_bounces / g_visits * 100.0).min(100.0)
+                } else {
+                    0.0
+                },
+                prev: if cg_visits > 0.0 {
+                    (cg_bounces / cg_visits * 100.0).min(100.0)
+                } else {
+                    0.0
+                },
+            };
+
+            let group_time_spent = helpers::format_time_spent(g_time, g_visits);
+
+            domain_groups.push(DomainGroupData {
+                root_domain,
+                group_stats,
+                group_bounce_rate,
+                group_time_spent,
+                websites,
+            });
+        }
+
+        let total_websites_count = filtered.len();
+        let digest_data = DigestReportData {
+            instance_name: instance_name.to_string(),
+            date: time_range.label,
+            report_type: report_type.to_string(),
+            total_stats,
+            total_bounce_rate,
+            total_time_spent,
+            total_websites_count,
+            domain_groups,
+        };
+
+        let html = self.render_digest_report(&digest_data)?;
+
+        if *dry_run {
+            info!("Dry run enabled, will not send digest email");
+        } else {
+            self.send_email(
+                smtp_config,
+                &instance.recipients,
+                &format!(
+                    "{} Analytics Digest - {} - {}",
+                    report_type, instance_name, digest_data.date
+                ),
+                &html,
+            )
+            .await?;
+        }
+
+        info!("Successfully sent digest report for instance: {}", instance_name);
         Ok(())
     }
 
@@ -164,29 +415,30 @@ impl ReportGenerator {
         Ok(TimeRange { start, end, label })
     }
 
-    async fn fetch_report_data(
+    async fn fetch_report_data_for_site(
         &self,
         client: &UmamiClient,
-        website: &WebsiteConfig,
+        site_id: &str,
+        site_name: &str,
         token: &str,
-        time_range: TimeRange,
+        time_range: &TimeRange,
         report_type: &ReportType,
     ) -> Result<ReportData> {
         debug!(
-            "Fetching metrics for time range: {} to {}",
-            time_range.start, time_range.end
+            "Fetching metrics for site {} in time range: {} to {}",
+            site_name, time_range.start, time_range.end
         );
 
         let start_at = time_range.start.timestamp_millis();
         let end_at = time_range.end.timestamp_millis();
 
         let (stats, pages, countries, browsers, devices, referrers) = tokio::try_join!(
-            client.get_stats(token, &website.id, start_at, end_at),
-            client.get_metrics(token, &website.id, "path", start_at, end_at, 10),
-            client.get_metrics(token, &website.id, "country", start_at, end_at, 10),
-            client.get_metrics(token, &website.id, "browser", start_at, end_at, 5),
-            client.get_metrics(token, &website.id, "device", start_at, end_at, 5),
-            client.get_metrics(token, &website.id, "referrer", start_at, end_at, 5),
+            client.get_stats(token, site_id, start_at, end_at),
+            client.get_metrics(token, site_id, "path", start_at, end_at, 10),
+            client.get_metrics(token, site_id, "country", start_at, end_at, 10),
+            client.get_metrics(token, site_id, "browser", start_at, end_at, 5),
+            client.get_metrics(token, site_id, "device", start_at, end_at, 5),
+            client.get_metrics(token, site_id, "referrer", start_at, end_at, 5),
         )?;
 
         let bounce_rate = MetricValue {
@@ -205,8 +457,8 @@ impl ReportGenerator {
         let time_spent = helpers::format_time_spent(stats.totaltime, stats.visits);
 
         Ok(ReportData {
-            website_name: website.name.clone(),
-            date: time_range.label,
+            website_name: site_name.to_string(),
+            date: time_range.label.clone(),
             report_type: report_type.to_string(),
             stats,
             bounce_rate,
@@ -219,12 +471,40 @@ impl ReportGenerator {
         })
     }
 
+    async fn fetch_report_data(
+        &self,
+        client: &UmamiClient,
+        website: &WebsiteConfig,
+        token: &str,
+        time_range: TimeRange,
+        report_type: &ReportType,
+    ) -> Result<ReportData> {
+        self.fetch_report_data_for_site(
+            client,
+            &website.id,
+            &website.name,
+            token,
+            &time_range,
+            report_type,
+        )
+        .await
+    }
+
     fn render_report(&self, data: &ReportData) -> Result<String> {
         debug!("Rendering report template");
 
         self.template.render("email", &data).map_err(|e| {
             error!("Failed to render template: {}", e);
             AppError::Template(format!("Failed to render report: {e}"))
+        })
+    }
+
+    fn render_digest_report(&self, data: &DigestReportData) -> Result<String> {
+        debug!("Rendering digest report template");
+
+        self.template.render("digest_email", &data).map_err(|e| {
+            error!("Failed to render digest template: {}", e);
+            AppError::Template(format!("Failed to render digest report: {e}"))
         })
     }
 

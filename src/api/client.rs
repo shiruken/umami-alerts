@@ -2,7 +2,7 @@ use reqwest::{Client, StatusCode};
 use std::time::Duration;
 use tracing::{debug, error, instrument};
 
-use super::models::{AuthResponse, Metric, Stats};
+use super::models::{AuthResponse, Metric, Stats, UmamiWebsite, WebsitesResponse};
 use crate::error::{AppError, Result};
 
 const API_TIMEOUT: Duration = Duration::from_secs(30);
@@ -58,6 +58,26 @@ impl UmamiClient {
                     "Authentication failed ({status}): {error}"
                 )))
             }
+        }
+    }
+
+    #[instrument(skip(self, token))]
+    pub async fn get_websites(&self, token: &str) -> Result<Vec<UmamiWebsite>> {
+        debug!("Fetching websites from Umami API");
+
+        let response = self
+            .client
+            .get(format!("{}/api/websites", self.base_url))
+            .query(&[("pageSize", "500")])
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|e| AppError::api(format!("Failed to fetch websites: {e}")))?;
+
+        let websites_resp: WebsitesResponse = self.handle_response(response).await?;
+        match websites_resp {
+            WebsitesResponse::Array(list) => Ok(list),
+            WebsitesResponse::Paginated { data } => Ok(data),
         }
     }
 
@@ -241,5 +261,39 @@ mod tests {
 
         let result = client.get_stats("token", "test-id", 0, 1000).await;
         assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_get_websites_success() {
+        let mut server = Server::new_async().await;
+        let client = UmamiClient::new(server.url()).unwrap();
+
+        let body = json!([
+            {
+                "id": "site-1",
+                "name": "App",
+                "domain": "app.example.com"
+            },
+            {
+                "id": "site-2",
+                "name": "Blog",
+                "domain": "blog.example.com"
+            }
+        ]);
+
+        let _mock = server
+            .mock("GET", "/api/websites")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body.to_string())
+            .create_async()
+            .await;
+
+        let result = client.get_websites("token").await;
+        assert!(result.is_ok());
+        let websites = result.unwrap();
+        assert_eq!(websites.len(), 2);
+        assert_eq!(websites[0].id, "site-1");
+        assert_eq!(websites[1].domain.as_deref(), Some("blog.example.com"));
     }
 }

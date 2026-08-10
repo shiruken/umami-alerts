@@ -110,6 +110,37 @@ pub fn format_float(
     Ok(())
 }
 
+/// Extract root domain from hostname or URL (e.g. app.example.com -> example.com)
+pub fn extract_root_domain(input: &str) -> String {
+    let cleaned = input.trim();
+    if cleaned.is_empty() {
+        return "Other".to_string();
+    }
+
+    let host = if let Ok(parsed) = url::Url::parse(cleaned) {
+        parsed.host_str().unwrap_or(cleaned).to_string()
+    } else if let Ok(parsed) = url::Url::parse(&format!("http://{cleaned}")) {
+        parsed.host_str().unwrap_or(cleaned).to_string()
+    } else {
+        cleaned.to_string()
+    };
+
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() <= 2 {
+        return host;
+    }
+
+    let last_two = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+    let second_level_tlds = [
+        "co.uk", "org.uk", "gov.uk", "me.uk", "com.au", "net.au", "org.au", "co.jp", "com.br",
+    ];
+    if second_level_tlds.contains(&last_two.as_str()) && parts.len() >= 3 {
+        format!("{}.{}", parts[parts.len() - 3], last_two)
+    } else {
+        format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,5 +183,14 @@ mod tests {
             handlebars.render_template(template, &data).unwrap(),
             "1234.568"
         );
+    }
+
+    #[test]
+    fn test_extract_root_domain() {
+        assert_eq!(extract_root_domain("app.example.com"), "example.com");
+        assert_eq!(extract_root_domain("blog.sub.example.com"), "example.com");
+        assert_eq!(extract_root_domain("https://dash.example.com/login"), "example.com");
+        assert_eq!(extract_root_domain("sub.example.co.uk"), "example.co.uk");
+        assert_eq!(extract_root_domain("example.com"), "example.com");
     }
 }

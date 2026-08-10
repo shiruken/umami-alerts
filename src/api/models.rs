@@ -35,3 +35,19 @@ pub struct Metric {
 pub(crate) struct AuthResponse {
     pub token: String,
 }
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct UmamiWebsite {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub domain: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum WebsitesResponse {
+    Array(Vec<UmamiWebsite>),
+    Paginated { data: Vec<UmamiWebsite> },
+}
+
