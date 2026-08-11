@@ -143,31 +143,15 @@ pub fn format_pages_list(
     }
 
     let default_host = extract_hostname(domain_or_name);
+    let root_domain = extract_root_domain(default_host);
+    let has_multiple_hosts = pages.len() > 1 || hosts.len() > 1;
 
-    let parsed: Vec<(String, String)> = pages
-        .iter()
-        .map(|p| parse_page_host_and_path(&p.x, default_host))
-        .collect();
-
-    let distinct_hosts_in_pages: std::collections::HashSet<&str> =
-        parsed.iter().map(|(h, _)| h.as_str()).collect();
-
-    let distinct_hosts_in_site: std::collections::HashSet<&str> = hosts
-        .iter()
-        .map(|h| extract_hostname(&h.x))
-        .filter(|h| !h.is_empty())
-        .collect();
-
-    let has_multiple_hosts =
-        distinct_hosts_in_pages.len() > 1 || distinct_hosts_in_site.len() > 1;
-
-    if has_multiple_hosts {
-        for (i, (host, path)) in parsed.into_iter().enumerate() {
-            pages[i].x = format!("{host}{path}");
-        }
-    } else {
-        for (i, (_, path)) in parsed.into_iter().enumerate() {
-            pages[i].x = path;
+    for page in pages {
+        let (host, path) = parse_page_host_and_path(&page.x, default_host);
+        if has_multiple_hosts && host.contains('.') && host != root_domain && host != default_host {
+            page.x = format!("{host}{path}");
+        } else {
+            page.x = path;
         }
     }
 }
@@ -285,7 +269,7 @@ mod tests {
     fn test_format_pages_list() {
         use crate::api::models::Metric;
 
-        // Single subdomain: keep relative paths clean
+        // 1. Single subdomain site: keep relative paths clean
         let mut single_subdomain_pages = vec![
             Metric { x: "/".to_string(), y: 10.0 },
             Metric { x: "/dashboard".to_string(), y: 5.0 },
@@ -295,27 +279,45 @@ mod tests {
         assert_eq!(single_subdomain_pages[0].x, "/");
         assert_eq!(single_subdomain_pages[1].x, "/dashboard");
 
-        // Multiple host metrics: prepend subdomains for distinction
+        // 2. Multiple host metrics for site: keep relative page paths clean (Top Subdomains table renders in email card)
         let mut multi_host_site_pages = vec![
             Metric { x: "/".to_string(), y: 10.0 },
             Metric { x: "/dashboard".to_string(), y: 5.0 },
         ];
         let multi_hosts = vec![
-            Metric { x: "app.example.com".to_string(), y: 10.0 },
-            Metric { x: "blog.example.com".to_string(), y: 5.0 },
+            Metric { x: "recipes.csullender.com".to_string(), y: 10.0 },
+            Metric { x: "ntfy.csullender.com".to_string(), y: 5.0 },
         ];
-        format_pages_list(&mut multi_host_site_pages, &multi_hosts, "app.example.com");
-        assert_eq!(multi_host_site_pages[0].x, "app.example.com/");
-        assert_eq!(multi_host_site_pages[1].x, "app.example.com/dashboard");
+        format_pages_list(&mut multi_host_site_pages, &multi_hosts, "Self-Hosted");
+        assert_eq!(multi_host_site_pages[0].x, "/");
+        assert_eq!(multi_host_site_pages[1].x, "/dashboard");
 
-        // Multiple subdomains in pages: prepend subdomains for distinction
+        // 3. Multiple host metrics with URLs/schemes: keep relative page paths clean
+        let mut scheme_host_site_pages = vec![
+            Metric { x: "/analytics".to_string(), y: 20.0 },
+        ];
+        let scheme_hosts = vec![
+            Metric { x: "https://app.example.com".to_string(), y: 15.0 },
+            Metric { x: "http://docs.example.com:8080".to_string(), y: 5.0 },
+        ];
+        format_pages_list(&mut scheme_host_site_pages, &scheme_hosts, "app.example.com");
+        assert_eq!(scheme_host_site_pages[0].x, "/analytics");
+
+        // 4. Multiple subdomains directly in pages list: keep explicit subdomains intact
         let mut multi_subdomain_pages = vec![
             Metric { x: "/dashboard".to_string(), y: 10.0 },
             Metric { x: "blog.example.com/posts".to_string(), y: 5.0 },
         ];
         format_pages_list(&mut multi_subdomain_pages, &[], "app.example.com");
-        assert_eq!(multi_subdomain_pages[0].x, "app.example.com/dashboard");
+        assert_eq!(multi_subdomain_pages[0].x, "/dashboard");
         assert_eq!(multi_subdomain_pages[1].x, "blog.example.com/posts");
+
+        // 5. Hostname metric query error / fallback (empty hosts): keep relative paths clean
+        let mut fallback_pages = vec![
+            Metric { x: "/home".to_string(), y: 10.0 },
+        ];
+        format_pages_list(&mut fallback_pages, &[], "app.example.com");
+        assert_eq!(fallback_pages[0].x, "/home");
     }
 
     #[test]

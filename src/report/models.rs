@@ -14,6 +14,7 @@ pub struct ReportData {
     pub browsers: Vec<Metric>,
     pub devices: Vec<Metric>,
     pub referrers: Vec<Metric>,
+    pub hosts: Vec<Metric>,
 }
 
 #[derive(Debug, Serialize)]

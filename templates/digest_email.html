@@ -201,6 +201,22 @@
             <table class="col-table">
                 <tr>
                     <td class="col-l">
+                        {{#if hosts.[1]}}
+                        <div class="section-label">Top Subdomains</div>
+                        <table class="data">
+                            {{#each hosts}}
+                            <tr>
+                                <td class="td-name">{{noLink x}}</td>
+                                <td class="td-count">{{formatNumber y}}</td>
+                                <td class="td-bar">
+                                    <div class="bar-track">
+                                        <div class="bar-fill" style="width: {{percentage y ../hosts.[0].y}}%"></div>
+                                    </div>
+                                </td>
+                            </tr>
+                            {{/each}}
+                        </table>
+                        {{else}}
                         <div class="section-label">Top Pages</div>
                         <table class="data">
                             {{#each pages}}
@@ -215,6 +231,7 @@
                             </tr>
                             {{/each}}
                         </table>
+                        {{/if}}
                     </td>
                     <td class="col-r">
                         <div class="section-label">Referrers</div>
