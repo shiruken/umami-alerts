@@ -132,8 +132,12 @@ pub fn no_link(
 }
 
 /// Format a list of top page metrics for a website.
-/// Only prepends the subdomain/host to page paths if multiple distinct subdomains/hosts are detected in the list.
-pub fn format_pages_list(pages: &mut [crate::api::models::Metric], domain_or_name: &str) {
+/// Only prepends the subdomain/host to page paths if multiple distinct subdomains/hosts are detected in pages or site host metrics.
+pub fn format_pages_list(
+    pages: &mut [crate::api::models::Metric],
+    hosts: &[crate::api::models::Metric],
+    domain_or_name: &str,
+) {
     if pages.is_empty() {
         return;
     }
@@ -145,10 +149,19 @@ pub fn format_pages_list(pages: &mut [crate::api::models::Metric], domain_or_nam
         .map(|p| parse_page_host_and_path(&p.x, default_host))
         .collect();
 
-    let distinct_hosts: std::collections::HashSet<&str> =
+    let distinct_hosts_in_pages: std::collections::HashSet<&str> =
         parsed.iter().map(|(h, _)| h.as_str()).collect();
 
-    if distinct_hosts.len() > 1 {
+    let distinct_hosts_in_site: std::collections::HashSet<&str> = hosts
+        .iter()
+        .map(|h| extract_hostname(&h.x))
+        .filter(|h| !h.is_empty())
+        .collect();
+
+    let has_multiple_hosts =
+        distinct_hosts_in_pages.len() > 1 || distinct_hosts_in_site.len() > 1;
+
+    if has_multiple_hosts {
         for (i, (host, path)) in parsed.into_iter().enumerate() {
             pages[i].x = format!("{host}{path}");
         }
@@ -277,16 +290,30 @@ mod tests {
             Metric { x: "/".to_string(), y: 10.0 },
             Metric { x: "/dashboard".to_string(), y: 5.0 },
         ];
-        format_pages_list(&mut single_subdomain_pages, "app.example.com");
+        let single_hosts = vec![Metric { x: "app.example.com".to_string(), y: 15.0 }];
+        format_pages_list(&mut single_subdomain_pages, &single_hosts, "app.example.com");
         assert_eq!(single_subdomain_pages[0].x, "/");
         assert_eq!(single_subdomain_pages[1].x, "/dashboard");
 
-        // Multiple subdomains: prepend subdomains for distinction
+        // Multiple host metrics: prepend subdomains for distinction
+        let mut multi_host_site_pages = vec![
+            Metric { x: "/".to_string(), y: 10.0 },
+            Metric { x: "/dashboard".to_string(), y: 5.0 },
+        ];
+        let multi_hosts = vec![
+            Metric { x: "app.example.com".to_string(), y: 10.0 },
+            Metric { x: "blog.example.com".to_string(), y: 5.0 },
+        ];
+        format_pages_list(&mut multi_host_site_pages, &multi_hosts, "app.example.com");
+        assert_eq!(multi_host_site_pages[0].x, "app.example.com/");
+        assert_eq!(multi_host_site_pages[1].x, "app.example.com/dashboard");
+
+        // Multiple subdomains in pages: prepend subdomains for distinction
         let mut multi_subdomain_pages = vec![
             Metric { x: "/dashboard".to_string(), y: 10.0 },
             Metric { x: "blog.example.com/posts".to_string(), y: 5.0 },
         ];
-        format_pages_list(&mut multi_subdomain_pages, "app.example.com");
+        format_pages_list(&mut multi_subdomain_pages, &[], "app.example.com");
         assert_eq!(multi_subdomain_pages[0].x, "app.example.com/dashboard");
         assert_eq!(multi_subdomain_pages[1].x, "blog.example.com/posts");
     }

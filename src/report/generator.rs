@@ -448,17 +448,18 @@ impl ReportGenerator {
         let start_at = time_range.start.timestamp_millis();
         let end_at = time_range.end.timestamp_millis();
 
-        let (stats, mut pages, countries, browsers, devices, referrers) = tokio::try_join!(
+        let (stats, mut pages, countries, browsers, devices, referrers, hosts) = tokio::try_join!(
             client.get_stats(token, site_id, start_at, end_at),
             client.get_metrics(token, site_id, "path", start_at, end_at, 10),
             client.get_metrics(token, site_id, "country", start_at, end_at, 10),
             client.get_metrics(token, site_id, "browser", start_at, end_at, 5),
             client.get_metrics(token, site_id, "device", start_at, end_at, 5),
             client.get_metrics(token, site_id, "referrer", start_at, end_at, 5),
+            client.get_metrics(token, site_id, "host", start_at, end_at, 10),
         )?;
 
         let host_for_path = site_domain.unwrap_or(site_name);
-        helpers::format_pages_list(&mut pages, host_for_path);
+        helpers::format_pages_list(&mut pages, &hosts, host_for_path);
 
         let bounce_rate = MetricValue {
             value: if stats.visits > 0.0 {
